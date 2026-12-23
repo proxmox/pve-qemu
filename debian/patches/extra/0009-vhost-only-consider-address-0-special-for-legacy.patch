@@ -1,0 +1,53 @@
+From 0cd1b44fc616aacbbb01e4b10ce2589dc6705d74 Mon Sep 17 00:00:00 2001
+From: "Michael S. Tsirkin" <mst@redhat.com>
+Date: Tue, 8 Dec 2026 17:31:45 -0500
+Subject: [PATCH 09/10] vhost: only consider address 0 special for legacy
+
+vhost considers address 0 special - never starting/stopping a vq
+if GPA of descriptor table is 0. It is actually only special
+for legacy: with modern guests GPA 0 could be valid, vq enabled
+determines whether vq should be started.
+
+The result can range from vqs not processing as they should to
+vhost poking at stale memory it was not supposed to access.
+
+Only handle 0 specially for legacy.
+
+Fixes: f19bcdfedd ("virtio-pci: implement queue_enabled method")
+Fixes: CVE-2026-137688
+Fixes: https://gitlab.com/qemu-project/qemu/-/issues/4940
+Cc: Jason Wang <jasowangio@gmail.com>
+AI-used-for: code
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/59df57ad6ea3e374b194007c6030f62f12634457.1796769040.git.mst@redhat.com
+---
+ hw/virtio/vhost.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/hw/virtio/vhost.c b/hw/virtio/vhost.c
+index 371dca17dd..3bf8a5b589 100644
+--- a/hw/virtio/vhost.c
++++ b/hw/virtio/vhost.c
+@@ -512,7 +512,8 @@ static int vhost_vrings_map(struct vhost_dev *dev,
+     vq->used_phys = virtio_queue_get_used_addr(vdev, idx);
+     vq->used_user = NULL;
+ 
+-    if (vq->desc_phys == 0) {
++    if (vq->desc_phys == 0 &&
++        !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1)) {
+         /* Queue might not be ready for start */
+         return 0;
+     }
+@@ -1507,7 +1508,8 @@ static int do_vhost_virtqueue_stop(struct vhost_dev *dev,
+ 
+     trace_vhost_virtqueue_stop_in(dev, vdev->name, idx);
+ 
+-    if (virtio_queue_get_desc_addr(vdev, idx) == 0) {
++    if (virtio_queue_get_desc_addr(vdev, idx) == 0 &&
++        !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1)) {
+         /* Don't stop the virtqueue which might have not been started */
+         return 0;
+     }
+-- 
+2.47.3
+

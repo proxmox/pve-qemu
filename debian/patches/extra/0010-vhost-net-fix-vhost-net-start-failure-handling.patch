@@ -1,0 +1,64 @@
+From 3b254e9233108936f48ff49735659601cb12828e Mon Sep 17 00:00:00 2001
+From: "Michael S. Tsirkin" <mst@redhat.com>
+Date: Tue, 8 Dec 2026 17:31:47 -0500
+Subject: [PATCH 10/10] vhost-net: fix vhost net start failure handling
+
+When starting vhost on one vq fails, we exit on error stopping
+all vqs. This can cause vhost to poke at stale memory
+it was not supposed to access, or fail to start vqs that should
+be started.
+
+The result can range from vqs not processing as they should to
+vhost poking at stale memory it was not supposed to access.
+
+Only stop the failed vq.
+
+Fixes: 10f8a115a8 ("vhost-net: vhost-kernel: introduce vhost_net_virtqueue_restart()")
+Fixes: CVE-2026-137688
+Fixes: https://gitlab.com/qemu-project/qemu/-/issues/4940
+Cc: Kangjie Xu <kangjie.xu@linux.alibaba.com>
+AI-used-for: code
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Reviewed-by: Fiona Ebner <f.ebner@proxmox.com>
+Link: https://lore.proxmox.com/all/c79beb35916c16512b39d5044f0bd912e251e628.1796769040.git.mst@redhat.com
+---
+ hw/net/vhost_net.c | 16 ++++++----------
+ 1 file changed, 6 insertions(+), 10 deletions(-)
+
+diff --git a/hw/net/vhost_net.c b/hw/net/vhost_net.c
+index 323d117735..b1066649e1 100644
+--- a/hw/net/vhost_net.c
++++ b/hw/net/vhost_net.c
+@@ -670,23 +670,19 @@ int vhost_net_virtqueue_restart(VirtIODevice *vdev, NetClientState *nc,
+         r = vhost_net_set_backend(&net->dev, &file);
+         if (r < 0) {
+             r = -errno;
+-            goto err_start;
++            goto err_backend;
+         }
+     }
+ 
+     return 0;
+ 
++err_backend:
++    vhost_virtqueue_stop(&net->dev,
++                         vdev,
++                         net->dev.vqs + idx,
++                         net->dev.vq_index + idx);
+ err_start:
+     error_report("Error when restarting the queue.");
+ 
+-    if (net->nc->info->type == NET_CLIENT_DRIVER_TAP) {
+-        file.fd = VHOST_FILE_UNBIND;
+-        file.index = idx;
+-        int ret = vhost_net_set_backend(&net->dev, &file);
+-        assert(ret >= 0);
+-    }
+-
+-    vhost_dev_stop(&net->dev, vdev, false);
+-
+     return r;
+ }
+-- 
+2.47.3
+

@@ -73,3 +73,6 @@ pve/0059-PVE-backup-vma-reader-reject-invalid-block-info-inst.patch
 pve/0060-PVE-backup-vma-reader-fix-verbose-restore-of-disks-b.patch
 pve/0061-PVE-backup-vma-reader-keep-vmstate-data-at-its-offse.patch
 pve/0062-PVE-backup-pbs-process-chunks-in-parallel.patch
+extra/0008-virtio-pci-reject-Q_ENABLE-write-on-already-enabled-.patch
+extra/0009-vhost-only-consider-address-0-special-for-legacy.patch
+extra/0010-vhost-net-fix-vhost-net-start-failure-handling.patch
