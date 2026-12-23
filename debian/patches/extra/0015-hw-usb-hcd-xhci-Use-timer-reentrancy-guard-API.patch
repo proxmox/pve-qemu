@@ -1,0 +1,80 @@
+From 9f119f9aa7fbb326d07b091321f97bf66535c07a Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:17 +0000
+Subject: [PATCH 15/25] hw/usb/hcd-xhci: Use timer reentrancy-guard API
+
+In commit f91b0544fe1 ("hw/usb/hcd-xhci: Set reentrancy guard in
+timer functions") we manually applied a reentrancy guard in the
+xhci_mfwrap_timer() and xhci_ep_kick_timer() timer callback
+functions.  Now that the timer API supports automatically applying a
+guard when it calls a callback, use that instead.
+
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Message-id: 20261204131946.2175006-6-peter.maydell@linaro.org
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-6-peter.maydell@linaro.org
+---
+ hw/usb/hcd-xhci.c | 20 ++++++--------------
+ 1 file changed, 6 insertions(+), 14 deletions(-)
+
+diff --git a/hw/usb/hcd-xhci.c b/hw/usb/hcd-xhci.c
+index 5d7a77b8bc..66c7645028 100644
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -456,15 +456,9 @@ static void xhci_mfwrap_timer(void *opaque)
+ {
+     XHCIState *xhci = opaque;
+     XHCIEvent wrap = { ER_MFINDEX_WRAP, CC_SUCCESS };
+-    MemReentrancyGuard *guard = &xhci->parent.mem_reentrancy_guard;
+-
+-    assert(!guard->engaged_in_io);
+-    guard->engaged_in_io = true;
+ 
+     xhci_event(xhci, &wrap, 0);
+     xhci_mfwrap_update(xhci);
+-
+-    guard->engaged_in_io = false;
+ }
+ 
+ static void xhci_die(XHCIState *xhci)
+@@ -1093,14 +1087,8 @@ static void xhci_set_ep_state(XHCIState *xhci, XHCIEPContext *epctx,
+ static void xhci_ep_kick_timer(void *opaque)
+ {
+     XHCIEPContext *epctx = opaque;
+-    MemReentrancyGuard *guard = &epctx->xhci->parent.mem_reentrancy_guard;
+-
+-    assert(!guard->engaged_in_io);
+-    guard->engaged_in_io = true;
+ 
+     xhci_kick_epctx(epctx, 0);
+-
+-    guard->engaged_in_io = false;
+ }
+ 
+ static XHCIEPContext *xhci_alloc_epctx(XHCIState *xhci,
+@@ -1115,7 +1103,9 @@ static XHCIEPContext *xhci_alloc_epctx(XHCIState *xhci,
+     epctx->epid = epid;
+ 
+     QTAILQ_INIT(&epctx->transfers);
+-    epctx->kick_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, xhci_ep_kick_timer, epctx);
++    epctx->kick_timer = timer_new_ns_guarded(QEMU_CLOCK_VIRTUAL,
++                                             xhci_ep_kick_timer, epctx,
++                                             &xhci->parent.mem_reentrancy_guard);
+ 
+     return epctx;
+ }
+@@ -3461,7 +3451,9 @@ static void usb_xhci_realize(DeviceState *dev, Error **errp)
+     }
+ 
+     usb_xhci_init(xhci);
+-    xhci->mfwrap_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, xhci_mfwrap_timer, xhci);
++    xhci->mfwrap_timer = timer_new_ns_guarded(QEMU_CLOCK_VIRTUAL,
++                                              xhci_mfwrap_timer, xhci,
++                                              &xhci->parent.mem_reentrancy_guard);
+ 
+     memory_region_init(&xhci->mem, OBJECT(dev), "xhci", XHCI_LEN_REGS);
+     memory_region_init_io(&xhci->mem_cap, OBJECT(dev), &xhci_cap_ops, xhci,
+-- 
+2.47.3
+

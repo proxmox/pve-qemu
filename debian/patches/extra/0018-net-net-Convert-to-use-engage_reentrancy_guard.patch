@@ -1,0 +1,75 @@
+From 892af4d61f4032c71e5ee60bc43598b77188bbbb Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:20 +0000
+Subject: [PATCH 18/25] net/net: Convert to use engage_reentrancy_guard()
+
+Convert the qemu_deliver_packet_iov() code to use the new engage and
+restore functions for the device's reentrancy guard.  This conversion
+isn't a behaviour change, but it's tricky enough to be worth giving
+its own commit because the "guard was already set" behaviour is not
+totally obviously the same.
+
+Previously if engaged_in_io was set we would not set the local
+owned_reentrancy_guard pointer, and then not clear the value on exit.
+Now we will always set the pointer, but we restore it to its old
+value on exit, so if it was already set when we came in we'll restore
+it to set on exit.
+
+Cc'd to stable because a bugfix will depend on all users of
+guards using these functions.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-9-peter.maydell@linaro.org
+---
+ net/net.c | 13 +++++--------
+ 1 file changed, 5 insertions(+), 8 deletions(-)
+
+diff --git a/net/net.c b/net/net.c
+index 0a30579ca4..dcd60574b5 100644
+--- a/net/net.c
++++ b/net/net.c
+@@ -832,12 +832,12 @@ static ssize_t qemu_deliver_packet_iov(NetClientState *sender,
+                                        int iovcnt,
+                                        void *opaque)
+ {
+-    MemReentrancyGuard *owned_reentrancy_guard;
++    MemReentrancyGuard *owned_reentrancy_guard = NULL;
+     NetClientState *nc = opaque;
+     int ret;
+     struct virtio_net_hdr_v1_hash vnet_hdr = { };
+     g_autofree struct iovec *iov_copy = NULL;
+-
++    bool last_engaged_in_io;
+ 
+     if (nc->link_down) {
+         return iov_size(iov, iovcnt);
+@@ -847,12 +847,9 @@ static ssize_t qemu_deliver_packet_iov(NetClientState *sender,
+         return 0;
+     }
+ 
+-    if (nc->info->type != NET_CLIENT_DRIVER_NIC ||
+-        qemu_get_nic(nc)->reentrancy_guard->engaged_in_io) {
+-        owned_reentrancy_guard = NULL;
+-    } else {
++    if (nc->info->type == NET_CLIENT_DRIVER_NIC) {
+         owned_reentrancy_guard = qemu_get_nic(nc)->reentrancy_guard;
+-        owned_reentrancy_guard->engaged_in_io = true;
++        last_engaged_in_io = engage_reentrancy_guard(owned_reentrancy_guard);
+     }
+ 
+     if ((flags & QEMU_NET_PACKET_FLAG_RAW) && nc->vnet_hdr_len) {
+@@ -871,7 +868,7 @@ static ssize_t qemu_deliver_packet_iov(NetClientState *sender,
+     }
+ 
+     if (owned_reentrancy_guard) {
+-        owned_reentrancy_guard->engaged_in_io = false;
++        restore_reentrancy_guard(owned_reentrancy_guard, last_engaged_in_io);
+     }
+ 
+     if (ret == 0) {
+-- 
+2.47.3
+

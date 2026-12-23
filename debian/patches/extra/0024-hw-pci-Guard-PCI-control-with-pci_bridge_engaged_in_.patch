@@ -1,0 +1,254 @@
+From 063cb27c2bc0d6549cab66fa5359c7439291d567 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:26 +0000
+Subject: [PATCH 24/25] hw/pci: Guard PCI control with
+ pci_bridge_engaged_in_io()
+
+The functions pci_bridge_write_config() and
+pcie_cap_slot_write_config() can both result in calling back into a
+PCI device: the first one via doing a bus reset on the downstream PCI
+bus, which calls into device reset methods, and the second via doing
+a hot-unplug, which calls into the device unrealize method.
+
+If a malicious guest sets up a PCI device to do this (for example by
+programming it to DMA to the PCIe root port control registers for
+itself, or by setting up the MSI interrupt to be written there) then
+this causes the device's code to be re-entered unexpectedly.
+Depending on the device this might cause QEMU to crash, to access
+memory that has already been freed, or otherwise misbehave.
+
+None of this should be possible for a real hardware PCI device,
+because in real hardware PCI bus memory transactions can't see the
+PCI controller's own registers.  In QEMU this can happen because of
+deficiencies in how we model the PCI address space.  Check for it in
+all the places which call either pci_bridge_write_config() or
+pcie_cap_slot_write_config() using the pci_bridge_engaged_in_io()
+function, and ignore the write if it is from a device downstream of
+the bridge.
+
+Cc: qemu-stable@nongnu.org
+Fixes: CVE-2026-144214
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/4895
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/5077
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/5078
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/4889
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-15-peter.maydell@linaro.org
+---
+ hw/pci-bridge/cxl_downstream.c     |  3 +++
+ hw/pci-bridge/cxl_root_port.c      |  8 ++++++--
+ hw/pci-bridge/cxl_upstream.c       |  3 +++
+ hw/pci-bridge/i82801b11.c          | 12 +++++++++++-
+ hw/pci-bridge/pci_bridge_dev.c     |  3 +++
+ hw/pci-bridge/pcie_pci_bridge.c    |  3 +++
+ hw/pci-bridge/pcie_root_port.c     |  9 +++++++--
+ hw/pci-bridge/simba.c              | 11 ++++++++++-
+ hw/pci-bridge/xio3130_downstream.c |  3 +++
+ hw/pci-bridge/xio3130_upstream.c   |  3 +++
+ hw/pci-host/designware.c           |  4 ++++
+ 11 files changed, 56 insertions(+), 6 deletions(-)
+
+diff --git a/hw/pci-bridge/cxl_downstream.c b/hw/pci-bridge/cxl_downstream.c
+index ec450d1aa0..6eea552d08 100644
+--- a/hw/pci-bridge/cxl_downstream.c
++++ b/hw/pci-bridge/cxl_downstream.c
+@@ -75,6 +75,9 @@ static void cxl_dsp_config_write(PCIDevice *d, uint32_t address,
+ {
+     uint16_t slt_ctl, slt_sta;
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pcie_cap_slot_get(d, &slt_ctl, &slt_sta);
+     pci_bridge_write_config(d, address, val, len);
+     pcie_cap_flr_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/cxl_root_port.c b/hw/pci-bridge/cxl_root_port.c
+index e2093ac39e..b6005b461b 100644
+--- a/hw/pci-bridge/cxl_root_port.c
++++ b/hw/pci-bridge/cxl_root_port.c
+@@ -251,9 +251,13 @@ static void cxl_rp_write_config(PCIDevice *d, uint32_t address, uint32_t val,
+                                 int len)
+ {
+     uint16_t slt_ctl, slt_sta;
+-    uint32_t root_cmd =
+-        pci_get_long(d->config + d->exp.aer_cap + PCI_ERR_ROOT_COMMAND);
++    uint32_t root_cmd;
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
++
++    root_cmd = pci_get_long(d->config + d->exp.aer_cap + PCI_ERR_ROOT_COMMAND);
+     pcie_cap_slot_get(d, &slt_ctl, &slt_sta);
+     pci_bridge_write_config(d, address, val, len);
+     cxl_rp_aer_vector_update(d);
+diff --git a/hw/pci-bridge/cxl_upstream.c b/hw/pci-bridge/cxl_upstream.c
+index 69773ff163..903d8872c8 100644
+--- a/hw/pci-bridge/cxl_upstream.c
++++ b/hw/pci-bridge/cxl_upstream.c
+@@ -64,6 +64,9 @@ static void cxl_usp_write_config(PCIDevice *d, uint32_t address,
+ {
+     CXLUpstreamPort *usp = CXL_USP(d);
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pcie_doe_write_config(&usp->doe_cdat, address, val, len);
+     pci_bridge_write_config(d, address, val, len);
+     pcie_cap_flr_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/i82801b11.c b/hw/pci-bridge/i82801b11.c
+index 1d73c14c1f..753ab865cf 100644
+--- a/hw/pci-bridge/i82801b11.c
++++ b/hw/pci-bridge/i82801b11.c
+@@ -78,6 +78,16 @@ err_bridge:
+     pci_bridge_exitfn(d);
+ }
+ 
++static void i82801b11_bridge_write_config(PCIDevice *d, uint32_t address,
++                                          uint32_t val, int len)
++{
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
++
++    pci_bridge_write_config(d, address, val, len);
++}
++
+ static const VMStateDescription i82801b11_bridge_dev_vmstate = {
+     .name = "i82801b11_bridge",
+     .priority = MIG_PRI_PCI_BUS,
+@@ -96,7 +106,7 @@ static void i82801b11_bridge_class_init(ObjectClass *klass, const void *data)
+     k->device_id = PCI_DEVICE_ID_INTEL_82801BA_11;
+     k->revision = ICH9_D2P_A2_REVISION;
+     k->realize = i82801b11_bridge_realize;
+-    k->config_write = pci_bridge_write_config;
++    k->config_write = i82801b11_bridge_write_config;
+     dc->vmsd = &i82801b11_bridge_dev_vmstate;
+     device_class_set_legacy_reset(dc, pci_bridge_reset);
+     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
+diff --git a/hw/pci-bridge/pci_bridge_dev.c b/hw/pci-bridge/pci_bridge_dev.c
+index 0c1383562d..0331e8704a 100644
+--- a/hw/pci-bridge/pci_bridge_dev.c
++++ b/hw/pci-bridge/pci_bridge_dev.c
+@@ -149,6 +149,9 @@ static void pci_bridge_dev_instance_finalize(Object *obj)
+ static void pci_bridge_dev_write_config(PCIDevice *d,
+                                         uint32_t address, uint32_t val, int len)
+ {
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pci_bridge_write_config(d, address, val, len);
+     if (msi_present(d)) {
+         msi_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/pcie_pci_bridge.c b/hw/pci-bridge/pcie_pci_bridge.c
+index e826fb2829..992946b413 100644
+--- a/hw/pci-bridge/pcie_pci_bridge.c
++++ b/hw/pci-bridge/pcie_pci_bridge.c
+@@ -116,6 +116,9 @@ static void pcie_pci_bridge_reset(DeviceState *qdev)
+ static void pcie_pci_bridge_write_config(PCIDevice *d,
+         uint32_t address, uint32_t val, int len)
+ {
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pci_bridge_write_config(d, address, val, len);
+     if (msi_present(d)) {
+         msi_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/pcie_root_port.c b/hw/pci-bridge/pcie_root_port.c
+index 7c3e78010b..5f779b3a9f 100644
+--- a/hw/pci-bridge/pcie_root_port.c
++++ b/hw/pci-bridge/pcie_root_port.c
+@@ -30,10 +30,15 @@ static void rp_aer_vector_update(PCIDevice *d)
+ static void rp_write_config(PCIDevice *d, uint32_t address,
+                             uint32_t val, int len)
+ {
+-    uint32_t root_cmd =
+-        pci_get_long(d->config + d->exp.aer_cap + PCI_ERR_ROOT_COMMAND);
++    uint32_t root_cmd;
+     uint16_t slt_ctl, slt_sta;
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
++
++    root_cmd = pci_get_long(d->config + d->exp.aer_cap + PCI_ERR_ROOT_COMMAND);
++
+     pcie_cap_slot_get(d, &slt_ctl, &slt_sta);
+ 
+     pci_bridge_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/simba.c b/hw/pci-bridge/simba.c
+index bbae594e11..923e804202 100644
+--- a/hw/pci-bridge/simba.c
++++ b/hw/pci-bridge/simba.c
+@@ -36,6 +36,15 @@
+  * APB: "Advanced PCI Bridge (APB) User's Manual",
+  * http://www.sun.com/processors/manuals/805-1251.pdf
+  */
++static void simba_bridge_write_config(PCIDevice *d, uint32_t address,
++                                      uint32_t val, int len)
++{
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
++
++    pci_bridge_write_config(d, address, val, len);
++}
+ 
+ static void simba_pci_bridge_realize(PCIDevice *dev, Error **errp)
+ {
+@@ -76,7 +85,7 @@ static void simba_pci_bridge_class_init(ObjectClass *klass, const void *data)
+     k->vendor_id = PCI_VENDOR_ID_SUN;
+     k->device_id = PCI_DEVICE_ID_SUN_SIMBA;
+     k->revision = 0x11;
+-    k->config_write = pci_bridge_write_config;
++    k->config_write = simba_bridge_write_config;
+     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
+     device_class_set_legacy_reset(dc, pci_bridge_reset);
+     dc->vmsd = &vmstate_pci_device;
+diff --git a/hw/pci-bridge/xio3130_downstream.c b/hw/pci-bridge/xio3130_downstream.c
+index 0c3fed3053..a11281b8d8 100644
+--- a/hw/pci-bridge/xio3130_downstream.c
++++ b/hw/pci-bridge/xio3130_downstream.c
+@@ -46,6 +46,9 @@ static void xio3130_downstream_write_config(PCIDevice *d, uint32_t address,
+ {
+     uint16_t slt_ctl, slt_sta;
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pcie_cap_slot_get(d, &slt_ctl, &slt_sta);
+     pci_bridge_write_config(d, address, val, len);
+     pcie_cap_flr_write_config(d, address, val, len);
+diff --git a/hw/pci-bridge/xio3130_upstream.c b/hw/pci-bridge/xio3130_upstream.c
+index 40057b749b..7713717b73 100644
+--- a/hw/pci-bridge/xio3130_upstream.c
++++ b/hw/pci-bridge/xio3130_upstream.c
+@@ -41,6 +41,9 @@
+ static void xio3130_upstream_write_config(PCIDevice *d, uint32_t address,
+                                           uint32_t val, int len)
+ {
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
+     pci_bridge_write_config(d, address, val, len);
+     pcie_cap_flr_write_config(d, address, val, len);
+     pcie_aer_write_config(d, address, val, len);
+diff --git a/hw/pci-host/designware.c b/hw/pci-host/designware.c
+index 00c9449c4d..bcaf689896 100644
+--- a/hw/pci-host/designware.c
++++ b/hw/pci-host/designware.c
+@@ -309,6 +309,10 @@ static void designware_pcie_root_config_write(PCIDevice *d, uint32_t address,
+     DesignwarePCIEViewport *viewport =
+         designware_pcie_root_get_current_viewport(root);
+ 
++    if (pci_bridge_engaged_in_io(d)) {
++        return;
++    }
++
+     switch (address) {
+     case DESIGNWARE_PCIE_PORT_LINK_CONTROL:
+     case DESIGNWARE_PCIE_LINK_WIDTH_SPEED_CONTROL:
+-- 
+2.47.3
+

@@ -1,0 +1,73 @@
+From f3babc254af20ce615a174347e79036bf9560b05 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:21 +0000
+Subject: [PATCH 19/25] system/memory.c: Convert to engage_reentrancy_guard()
+
+Convert the system/memory.c code to use engage_reentrancy_guard()
+and restore_reentrancy_guard() instead of open-coding handling
+of the engaged_in_io flag. This conversion gives equivalent
+behaviour to the old code:
+ * if the guard was already engaged then we will return early,
+   leaving the guard in its existing state
+ * if the guard was not engaged then we will set it across
+   the calls to the MR access functions, and clear it on exti
+
+Cc'd to stable because a bugfix will depend on all users of
+guards using these functions.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-10-peter.maydell@linaro.org
+---
+ system/memory.c | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/system/memory.c b/system/memory.c
+index 5fc36708ec..3b0b905e9c 100644
+--- a/system/memory.c
++++ b/system/memory.c
+@@ -533,7 +533,8 @@ static MemTxResult access_with_adjusted_size(hwaddr addr,
+     unsigned access_size;
+     unsigned i;
+     MemTxResult r = MEMTX_OK;
+-    bool reentrancy_guard_applied = false;
++    MemReentrancyGuard *mem_guard = NULL;
++    bool last_engaged_in_io = false;
+ 
+     if (!access_size_min) {
+         access_size_min = 1;
+@@ -545,14 +546,15 @@ static MemTxResult access_with_adjusted_size(hwaddr addr,
+     /* Do not allow more than one simultaneous access to a device's IO Regions */
+     if (mr->dev && !mr->disable_reentrancy_guard &&
+         !mr->ram_device && !mr->ram && !mr->rom_device && !mr->readonly) {
+-        if (mr->dev->mem_reentrancy_guard.engaged_in_io) {
++        mem_guard = &mr->dev->mem_reentrancy_guard;
++        last_engaged_in_io = engage_reentrancy_guard(mem_guard);
++        if (last_engaged_in_io) {
+             warn_report_once("Blocked re-entrant IO on MemoryRegion: "
+                              "%s at addr: 0x%" HWADDR_PRIX,
+                              memory_region_name(mr), addr);
++            restore_reentrancy_guard(mem_guard, last_engaged_in_io);
+             return MEMTX_ACCESS_ERROR;
+         }
+-        mr->dev->mem_reentrancy_guard.engaged_in_io = true;
+-        reentrancy_guard_applied = true;
+     }
+ 
+     /* FIXME: support unaligned access? */
+@@ -569,8 +571,8 @@ static MemTxResult access_with_adjusted_size(hwaddr addr,
+                         access_mask, attrs);
+         }
+     }
+-    if (mr->dev && reentrancy_guard_applied) {
+-        mr->dev->mem_reentrancy_guard.engaged_in_io = false;
++    if (mem_guard) {
++        restore_reentrancy_guard(mem_guard, last_engaged_in_io);
+     }
+     return r;
+ }
+-- 
+2.47.3
+

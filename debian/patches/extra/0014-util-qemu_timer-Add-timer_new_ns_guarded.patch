@@ -1,0 +1,65 @@
+From 8616421abd95cce3dee725e494e4ca2925a0390b Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:16 +0000
+Subject: [PATCH 14/25] util/qemu_timer: Add timer_new_ns_guarded()
+
+Add a timer_new_ns_guarded() function which is the same as
+timer_new_ns() but takes a MemReentrancyGuard.
+
+There are a lot of different sub-flavours of timer_new() and
+timer_init() wrappers which could have _guarded() versions added;
+rather than adding half a dozen functions which have no callers,
+start with just the one we need right now.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Message-id: 20261204131946.2175006-5-peter.maydell@linaro.org
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-5-peter.maydell@linaro.org
+---
+ include/qemu/timer.h | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/include/qemu/timer.h b/include/qemu/timer.h
+index 52f835a362..20978e0f2e 100644
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -562,6 +562,34 @@ static inline QEMUTimer *timer_new_ns(QEMUClockType type, QEMUTimerCB *cb,
+     return timer_new(type, SCALE_NS, cb, opaque);
+ }
+ 
++/**
++ * timer_new_ns_guarded:
++ * @type: the clock type to associate with the timer
++ * @cb: the callback to call when the timer expires
++ * @opaque: the opaque pointer to pass to the callback
++ * @reentrancy_guard: A guard set when entering @cb to prevent
++ *    device-reentrancy issues
++ *
++ * Create a new timer with nanosecond scale on the default timer list
++ * associated with the clock, and a reentrancy guard.
++ * See timer_new_full for details.
++ *
++ * The timer returned must be freed using timer_free().
++ *
++ * The guard is optional, but if you aren't specifying it then
++ * you can just use timer_new_ns() instead.
++ *
++ * Returns: a pointer to the newly created timer
++ */
++static inline QEMUTimer *timer_new_ns_guarded(QEMUClockType type,
++                                              QEMUTimerCB *cb,
++                                              void *opaque,
++                                              MemReentrancyGuard *reentrancy_guard)
++{
++    return timer_new_full(NULL, type, SCALE_NS, 0, cb, opaque,
++                          reentrancy_guard);
++}
++
+ /**
+  * timer_new_us:
+  * @type: the clock type to associate with the timer
+-- 
+2.47.3
+

@@ -1,0 +1,98 @@
+From 14728a46d829b939212a47defef1fec57fedc85a Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:27 +0000
+Subject: [PATCH 25/25] hw/usb/hcd-xhci: Link MemReentrancyGuards
+
+Our XHCI USB controller implementation comes in two parts: an
+XHCIState object which is the actual controller, and a wrapper
+XHCIPciState or XHCISysBusState object which is the PCI or sysbus
+device.
+
+For the memory reentrancy guards to work correctly, we need to link
+the guard on the inner and outer objects, because the inner object
+owns some of the MemoryRegions but guards on operations like writing
+back into PCIe root port control registers will look at the guard on
+the outer object.
+
+Since the XHCIState in both cases is directly embedded into the
+outer object's struct, there's no need to unlink the guards on
+unrealize -- the lifetime of the memory containing them must be
+identical.
+
+This fixes bugs of the "get the device to DMA to its own eject
+or reset register" variety for the hcd-xhci-pci device.
+
+Cc: qemu-stable@nongnu.org
+Fixes: CVE-2026-132203
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/4888
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/5108
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-16-peter.maydell@linaro.org
+---
+ hw/usb/hcd-xhci-pci.c    | 11 +++++++++++
+ hw/usb/hcd-xhci-sysbus.c | 11 +++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/hw/usb/hcd-xhci-pci.c b/hw/usb/hcd-xhci-pci.c
+index b124251ae3..70dc21a606 100644
+--- a/hw/usb/hcd-xhci-pci.c
++++ b/hw/usb/hcd-xhci-pci.c
+@@ -120,6 +120,15 @@ static int xhci_pci_vmstate_post_load(void *opaque, int version_id)
+    return 0;
+ }
+ 
++static void usb_xhci_pci_link_guards(XHCIPciState *s)
++{
++    DeviceState *outer = DEVICE(s);
++    DeviceState *inner = DEVICE(&s->xhci);
++
++    link_reentrancy_guard(&inner->mem_reentrancy_guard,
++                          &outer->mem_reentrancy_guard);
++}
++
+ static void usb_xhci_pci_realize(struct PCIDevice *dev, Error **errp)
+ {
+     int ret;
+@@ -186,6 +195,8 @@ static void usb_xhci_pci_realize(struct PCIDevice *dev, Error **errp)
+         }
+     }
+     s->xhci.as = pci_get_address_space(dev);
++
++    usb_xhci_pci_link_guards(s);
+ }
+ 
+ static void usb_xhci_pci_exit(PCIDevice *dev)
+diff --git a/hw/usb/hcd-xhci-sysbus.c b/hw/usb/hcd-xhci-sysbus.c
+index bbdd5fd64a..53324a60ed 100644
+--- a/hw/usb/hcd-xhci-sysbus.c
++++ b/hw/usb/hcd-xhci-sysbus.c
+@@ -33,6 +33,15 @@ void xhci_sysbus_reset(DeviceState *dev)
+     device_cold_reset(DEVICE(&s->xhci));
+ }
+ 
++static void xhci_sysbus_link_guards(XHCISysbusState *s)
++{
++    DeviceState *outer = DEVICE(s);
++    DeviceState *inner = DEVICE(&s->xhci);
++
++    link_reentrancy_guard(&inner->mem_reentrancy_guard,
++                          &outer->mem_reentrancy_guard);
++}
++
+ static void xhci_sysbus_realize(DeviceState *dev, Error **errp)
+ {
+     XHCISysbusState *s = XHCI_SYSBUS(dev);
+@@ -52,6 +61,8 @@ static void xhci_sysbus_realize(DeviceState *dev, Error **errp)
+     }
+ 
+     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->xhci.mem);
++
++    xhci_sysbus_link_guards(s);
+ }
+ 
+ static void xhci_sysbus_instance_init(Object *obj)
+-- 
+2.47.3
+

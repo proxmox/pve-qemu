@@ -1,0 +1,145 @@
+From 408096a390c0a38780ee31e9c305d8b99bd8b3a5 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:19 +0000
+Subject: [PATCH 17/25] mem-reentrancy: Abstract out engage/restore to
+ functions
+
+Currently the various places where we use a MemReentrancyGuard
+open-code the process of setting and clearing the engaged_in_io flag.
+Abstract this out into functions for engaging and restoring the
+guard.  This reduces duplication of code, and provides a place where
+we can put extra functionality that needs to happen whenever
+a guard is checked.
+
+In this commit we define the functions, and convert those places
+which had behaviour obviously exactly identical to what the new
+functions do.
+
+Cc'd to stable because a bugfix which we want to backport will
+rely on these functions existing.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-8-peter.maydell@linaro.org
+---
+ hw/usb/hcd-xhci.c             |  7 ++-----
+ include/qemu/mem-reentrancy.h | 30 ++++++++++++++++++++++++++++++
+ util/async.c                  |  7 +++----
+ util/qemu-timer.c             |  6 ++----
+ 4 files changed, 37 insertions(+), 13 deletions(-)
+
+diff --git a/hw/usb/hcd-xhci.c b/hw/usb/hcd-xhci.c
+index 66c7645028..e8dee25ad6 100644
+--- a/hw/usb/hcd-xhci.c
++++ b/hw/usb/hcd-xhci.c
+@@ -3243,15 +3243,12 @@ static const MemoryRegionOps xhci_doorbell_ops = {
+ 
+ static bool xhci_engage_reentrancy_guard(XHCIState *xhci)
+ {
+-    bool prev_engaged = xhci->parent.mem_reentrancy_guard.engaged_in_io;
+-
+-    xhci->parent.mem_reentrancy_guard.engaged_in_io = true;
+-    return prev_engaged;
++    return engage_reentrancy_guard(&xhci->parent.mem_reentrancy_guard);
+ }
+ 
+ static void xhci_restore_reentrancy_guard(XHCIState *xhci, bool engaged)
+ {
+-    xhci->parent.mem_reentrancy_guard.engaged_in_io = engaged;
++    restore_reentrancy_guard(&xhci->parent.mem_reentrancy_guard, engaged);
+ }
+ 
+ static void xhci_attach(USBPort *usbport)
+diff --git a/include/qemu/mem-reentrancy.h b/include/qemu/mem-reentrancy.h
+index 07cafd4717..b57cfe3dfe 100644
+--- a/include/qemu/mem-reentrancy.h
++++ b/include/qemu/mem-reentrancy.h
+@@ -7,4 +7,34 @@ typedef struct MemReentrancyGuard {
+     bool engaged_in_io;
+ } MemReentrancyGuard;
+ 
++/**
++ * engage_reentrancy_guard: Engage the guard and return its previous state
++ * @g: guard
++ *
++ * Engage the specified reentrancy guard, returning whatever
++ * its previous status was. If this function returns true, then the
++ * owner of the guard was already performing an IO or similar operation.
++ * The caller will probably want to log or trace this, and may wish
++ * to ignore or fail its action rather than calling into the device.
++ */
++static inline bool engage_reentrancy_guard(MemReentrancyGuard *g)
++{
++    bool prev = g->engaged_in_io;
++    g->engaged_in_io = true;
++    return prev;
++}
++
++/**
++ * restore_reentrancy_guard: Restore guard to its previous state
++ * @g: guard
++ 8 @prev: previous status (returned by engage_reentrancy_guard())
++ *
++ * Return the reentrancy guard to the state it had before
++ * engage_reentrancy_guard() was called.
++ */
++static inline void restore_reentrancy_guard(MemReentrancyGuard *g, bool prev)
++{
++    g->engaged_in_io = prev;
++}
++
+ #endif
+diff --git a/util/async.c b/util/async.c
+index 741fcfd6a7..2833cfc841 100644
+--- a/util/async.c
++++ b/util/async.c
+@@ -163,17 +163,16 @@ void aio_bh_call(QEMUBH *bh)
+     /* Make a copy of the guard-pointer as cb may free the bh */
+     MemReentrancyGuard *reentrancy_guard = bh->reentrancy_guard;
+     if (reentrancy_guard) {
+-        last_engaged_in_io = reentrancy_guard->engaged_in_io;
+-        if (reentrancy_guard->engaged_in_io) {
++        last_engaged_in_io = engage_reentrancy_guard(reentrancy_guard);
++        if (last_engaged_in_io) {
+             trace_reentrant_aio(bh->ctx, bh->name);
+         }
+-        reentrancy_guard->engaged_in_io = true;
+     }
+ 
+     bh->cb(bh->opaque);
+ 
+     if (reentrancy_guard) {
+-        reentrancy_guard->engaged_in_io = last_engaged_in_io;
++        restore_reentrancy_guard(reentrancy_guard, last_engaged_in_io);
+     }
+ }
+ 
+diff --git a/util/qemu-timer.c b/util/qemu-timer.c
+index 946c3dab13..fef6740537 100644
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -398,18 +398,16 @@ static void timer_run_callback(QEMUTimerCB *cb, void *opaque,
+     bool last_engaged_in_io = false;
+ 
+     if (reentrancy_guard) {
+-        last_engaged_in_io = reentrancy_guard->engaged_in_io;
++        last_engaged_in_io = engage_reentrancy_guard(reentrancy_guard);
+         if (last_engaged_in_io) {
+             trace_reentrant_timer(cb, opaque);
+         }
+-
+-        reentrancy_guard->engaged_in_io = true;
+     }
+ 
+     cb(opaque);
+ 
+     if (reentrancy_guard) {
+-        reentrancy_guard->engaged_in_io = last_engaged_in_io;
++        restore_reentrancy_guard(reentrancy_guard, last_engaged_in_io);
+     }
+ }
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,82 @@
+From d8bc379ac1e5560ede33b2d931609ebeaf362c40 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:23 +0000
+Subject: [PATCH 21/25] hw/virtio: Link transport and backend
+ MemReentrancyGuards
+
+A virtio device has two guards: one in the backend device itself, and
+one in the transport (PCI or otherwise) that it is connected to.  By
+linking the two guards, we don't need to be careful to always use the
+right one (with the penalty for getting it wrong being to allow
+through a reentrant access with possible security-important
+consquences).
+
+A concrete example of a bug this fixes is that the virtio-balloon
+device uses aio_bh_new_guarded() to set up a BH handler, passing it
+the backend device's guard, which is ineffective at preventing
+reentrancy via the PCI BARs which check the transport's guard.  (The
+consequences of this bug seem to be "guest can self-DoS by getting
+QEMU to deadlock".) We could also fix that bug by using
+virtio_bh_new_guarded() instead (which is careful to find the
+transport and use its guard), but linking the guards eliminates a
+whole set of easy-to-make mistakes.
+
+Cc: qemu-stable@nongnu.org
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/4746
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-12-peter.maydell@linaro.org
+---
+ hw/virtio/virtio.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/hw/virtio/virtio.c b/hw/virtio/virtio.c
+index daa5607338..19cd252223 100644
+--- a/hw/virtio/virtio.c
++++ b/hw/virtio/virtio.c
+@@ -4244,6 +4244,24 @@ static void virtio_memory_listener_commit(MemoryListener *listener)
+     }
+ }
+ 
++static void virtio_link_reentrancy_guard_to_transport(DeviceState *dev)
++{
++    /*
++     * Link the reentrancy guard of this virtio device to that
++     * of the transport we're plugged into. The transport lasts
++     * longer than the device, so we link device to transport.
++     */
++    DeviceState *transport = qdev_get_parent_bus(dev)->parent;
++
++    link_reentrancy_guard(&dev->mem_reentrancy_guard,
++                          &transport->mem_reentrancy_guard);
++}
++
++static void virtio_unlink_reentrancy_guard_from_transport(DeviceState *dev)
++{
++    unlink_reentrancy_guard(&dev->mem_reentrancy_guard);
++}
++
+ static void virtio_device_realize(DeviceState *dev, Error **errp)
+ {
+     VirtIODevice *vdev = VIRTIO_DEVICE(dev);
+@@ -4276,6 +4294,8 @@ static void virtio_device_realize(DeviceState *dev, Error **errp)
+         return;
+     }
+ 
++    virtio_link_reentrancy_guard_to_transport(dev);
++
+     vdev->listener.commit = virtio_memory_listener_commit;
+     vdev->listener.name = "virtio";
+     memory_listener_register(&vdev->listener, vdev->dma_as);
+@@ -4293,6 +4313,8 @@ static void virtio_device_unrealize(DeviceState *dev)
+         vdc->unrealize(dev);
+     }
+ 
++    virtio_unlink_reentrancy_guard_from_transport(dev);
++
+     g_free(vdev->bus_name);
+     vdev->bus_name = NULL;
+ }
+-- 
+2.47.3
+

@@ -1,0 +1,99 @@
+From 923fca2f055af9d891029260fbd8d104038ce113 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:24 +0000
+Subject: [PATCH 22/25] hw/core/bus: Implement qbus_engaged_in_io()
+
+Implement a new function qbus_engaged_in_io() which returns true if
+any device downstream of this bus currently has its
+MemReentrancyGuard engaged.
+
+This can be used in e.g.  the PCIe root port controller to forbid
+attempted accesses by devices to their own control registers to
+trigger a hot-unplug or a reset while the device is doing DMA.
+
+Cc to stable as new function will be required for a bugfix.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-13-peter.maydell@linaro.org
+---
+ hw/core/bus.c                 | 15 +++++++++++++++
+ include/hw/core/qdev.h        | 12 ++++++++++++
+ include/qemu/mem-reentrancy.h | 12 ++++++++++++
+ 3 files changed, 39 insertions(+)
+
+diff --git a/hw/core/bus.c b/hw/core/bus.c
+index 53f392fdda..a2e53455f7 100644
+--- a/hw/core/bus.c
++++ b/hw/core/bus.c
+@@ -70,6 +70,21 @@ int qbus_walk_children(BusState *bus,
+     return 0;
+ }
+ 
++static int qbus_engaged_in_io_devfn(DeviceState *dev, void *opaque)
++{
++    /*
++     * If a guard is engaged, return a -ve value to terminate the
++     * walk and report this to qbus_engaged_in_io(). Otherwise keep going.
++     */
++    return check_reentrancy_guard(&dev->mem_reentrancy_guard) ? -1 : 0;
++}
++
++bool qbus_engaged_in_io(BusState *bus)
++{
++    return qbus_walk_children(bus, qbus_engaged_in_io_devfn,
++                              NULL, NULL, NULL, NULL) != 0;
++}
++
+ void bus_cold_reset(BusState *bus)
+ {
+     resettable_reset(OBJECT(bus), RESET_TYPE_COLD);
+diff --git a/include/hw/core/qdev.h b/include/hw/core/qdev.h
+index e147622341..2054be6928 100644
+--- a/include/hw/core/qdev.h
++++ b/include/hw/core/qdev.h
+@@ -869,6 +869,18 @@ int qdev_walk_children(DeviceState *dev,
+                        qdev_walkerfn *post_devfn, qbus_walkerfn *post_busfn,
+                        void *opaque);
+ 
++/**
++ * qbus_engaged_in_io - return true if anything on this bus is doing IO
++ * @bus: bus to check
++ *
++ * Returns true if any device downstream of this bus has its
++ * MemReentrancyGuard engaged, meaning that it is currently inside
++ * e.g. one of its MMIO read or write functions. This can be used by
++ * bus controllers to forbid access to control registers that might
++ * re-enter that device unexpectedly (e.g. via reset or hot-unplug).
++ */
++bool qbus_engaged_in_io(BusState *bus);
++
+ /**
+  * device_cold_reset() - perform a recursive cold reset on a device
+  * @dev: device to reset.
+diff --git a/include/qemu/mem-reentrancy.h b/include/qemu/mem-reentrancy.h
+index 8feb0e7509..641908e7b5 100644
+--- a/include/qemu/mem-reentrancy.h
++++ b/include/qemu/mem-reentrancy.h
+@@ -108,4 +108,16 @@ static inline void restore_reentrancy_guard(MemReentrancyGuard *g, bool prev)
+     g->internal_engaged_in_io = prev;
+ }
+ 
++/**
++ * check_reentrancy_guard: Check current state of guard
++ * @g: guard
++ *
++ * Return the current state of the guard.
++ */
++static inline bool check_reentrancy_guard(MemReentrancyGuard *g)
++{
++    g = resolve_reentrancy_guard(g);
++    return g->internal_engaged_in_io;
++}
++
+ #endif
+-- 
+2.47.3
+

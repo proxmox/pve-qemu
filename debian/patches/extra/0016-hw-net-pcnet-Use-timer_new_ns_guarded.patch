@@ -1,0 +1,41 @@
+From dbf2e9957d8e62b2165e0b3e46612183b571ba7e Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:18 +0000
+Subject: [PATCH 16/25] hw/net/pcnet: Use timer_new_ns_guarded()
+
+The pcnet device performs DMA from a QEMU timer callback.  To avoid
+the possibility of re-entrancy to the device if the guest arranges
+for this DMA to hit the device's own memory-mapped registers, use
+timer_new_ns_guarded() to enable the reentrancy guard while the timer
+callback is executing.
+
+Cc: qemu-stable@nongnu.org
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/4748
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Thomas Huth <thuth@redhat.com>
+Reviewed-by: Manos Pitsidianakis <manos.pitsidianakis@linaro.org>
+Message-id: 20261204131946.2175006-7-peter.maydell@linaro.org
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-7-peter.maydell@linaro.org
+---
+ hw/net/pcnet.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/hw/net/pcnet.c b/hw/net/pcnet.c
+index 0bd7d4314e..cdbd5372d8 100644
+--- a/hw/net/pcnet.c
++++ b/hw/net/pcnet.c
+@@ -1706,7 +1706,9 @@ void pcnet_common_init(DeviceState *dev, PCNetState *s, NetClientInfo *info)
+     int i;
+     uint16_t checksum;
+ 
+-    s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pcnet_poll_timer, s);
++    s->poll_timer = timer_new_ns_guarded(QEMU_CLOCK_VIRTUAL,
++                                         pcnet_poll_timer, s,
++                                         &dev->mem_reentrancy_guard);
+ 
+     qemu_macaddr_default_if_unset(&s->conf.macaddr);
+     s->nic = qemu_new_nic(info, &s->conf, object_get_typename(OBJECT(dev)),
+-- 
+2.47.3
+

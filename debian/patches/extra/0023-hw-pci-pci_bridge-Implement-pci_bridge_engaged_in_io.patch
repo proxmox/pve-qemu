@@ -1,0 +1,96 @@
+From 0e3303cc806b70606cc55a206a69619a56470715 Mon Sep 17 00:00:00 2001
+From: Peter Maydell <peter.maydell@linaro.org>
+Date: Tue, 15 Dec 2026 19:06:25 +0000
+Subject: [PATCH 23/25] hw/pci/pci_bridge: Implement pci_bridge_engaged_in_io()
+
+Implement a helper function pci_bridge_engaged_in_io() which checks
+and warns if any device downstream of this bridge is trying to do DMA
+to this PCI bridge's control registers.  This can be used in places
+like rp_write_config() before calling pci_bridge_write_config() or
+pcie_cap_slot_write_config().
+
+For PCI controllers, this kind of access to a control register is
+always something to warn on, because in real hardware the PCI device
+can't issue memory transactions that can reach the root port control
+registers at all.
+
+Cc to stable as a following bugfix will require this function.
+
+Cc: qemu-stable@nongnu.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Acked-by: Michael S. Tsirkin <mst@redhat.com>
+Link: https://lore.proxmox.com/all/20261215190627.3850482-14-peter.maydell@linaro.org
+---
+ hw/pci/pci_bridge.c              |  16 +++
+ include/hw/pci/pci_bridge.h      |  20 +++
+ 3 files changed, 243 insertions(+)
+ create mode 100644 include/hw/pci/pci_bridge.h.orig
+
+diff --git a/hw/pci/pci_bridge.c b/hw/pci/pci_bridge.c
+index e85932e41a..c2322c8c86 100644
+--- a/hw/pci/pci_bridge.c
++++ b/hw/pci/pci_bridge.c
+@@ -35,6 +35,7 @@
+ #include "hw/pci/pci_bus.h"
+ #include "qemu/module.h"
+ #include "qemu/range.h"
++#include "qemu/error-report.h"
+ #include "qapi/error.h"
+ #include "hw/acpi/acpi_aml_interface.h"
+ #include "hw/acpi/pci.h"
+@@ -248,6 +249,21 @@ void pci_bridge_update_mappings(PCIBridge *br)
+     memory_region_transaction_commit();
+ }
+ 
++bool pci_bridge_engaged_in_io(PCIDevice *d)
++{
++    PCIBridge *s = PCI_BRIDGE(d);
++    g_autofree char *name = NULL;
++
++    if (!qbus_engaged_in_io(BUS(pci_bridge_get_sec_bus(s)))) {
++        return false;
++    }
++
++    name = qdev_get_human_name(DEVICE(d));
++    warn_report_once("Blocked reentrant IO to PCI bridge %s control registers",
++                     name);
++    return true;
++}
++
+ /* default write_config function for PCI-to-PCI bridge */
+ void pci_bridge_write_config(PCIDevice *d,
+                              uint32_t address, uint32_t val, int len)
+diff --git a/include/hw/pci/pci_bridge.h b/include/hw/pci/pci_bridge.h
+index b61360b900..42bebe8ce6 100644
+--- a/include/hw/pci/pci_bridge.h
++++ b/include/hw/pci/pci_bridge.h
+@@ -148,6 +148,26 @@ void pci_bridge_dev_unplug_cb(HotplugHandler *hotplug_dev, DeviceState *dev,
+ void pci_bridge_dev_unplug_request_cb(HotplugHandler *hotplug_dev,
+                                       DeviceState *dev, Error **errp);
+ 
++/**
++ * pci_bridge_engaged_in_io - check if any device under this bridge is doing IO
++ * @d: the PCI bridge to check
++ *
++ * Returns true if any device downstream of this bus has its
++ * MemReentrancyGuard engaged, meaning that it is currently inside
++ * e.g. one of its MMIO read or write functions. If true, this will be
++ * logged via warn_report_once().
++ *
++ * This should be used before calling functions like pci_bridge_write_config()
++ * or pcie_cap_slot_write_config(). If it returns true then the guest is
++ * trying to get some device on this bridge to do DMA to its own control
++ * registers. That is not possible on real PCI hardware, but it can happen on
++ * QEMU due to deficiencies in how we model the PCI address space. We mustn't
++ * allow the device to be re-entered via e.g. its reset method or hot-unplugged
++ * while it is in the middle of DMA, so the caller of this function should
++ * abandon processing the write attempt.
++ */
++bool pci_bridge_engaged_in_io(PCIDevice *d);
++
+ /*
+  * before qdev initialization(qdev_init()), this function sets bus_name and
+  * map_irq callback which are necessary for pci_bridge_initfn() to
+-- 
+2.47.3
+
