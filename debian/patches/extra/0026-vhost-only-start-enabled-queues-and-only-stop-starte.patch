@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Date: Wed, 23 Dec 2026 23:55:54 +0100
+Subject: [PATCH] vhost: only start enabled queues and only stop started ones
+
+Commit "vhost: only consider address 0 special for legacy" stopped
+treating descriptor table address 0 as "not ready" for guests that
+negotiated VIRTIO_F_VERSION_1, but put no other check in its place.
+vhost_dev_start() goes over all queues of a device, so queues that such
+a guest never set up are now started too, with all three rings at guest
+physical address 0.
+
+For example, the virtio-fs driver of OVMF only sets up the request
+queue, so virtiofsd was also handed a high priority queue at address 0.
+
+Check whether the queue is enabled when starting. For modern virtio-pci
+guests this is the queue_enable state, so an enabled queue at address 0
+is still started. For legacy guests, and for transports that do not
+implement the queue_enabled callback, it falls back to checking the
+descriptor table address.
+
+The guest can change that state while the queue is running, for example
+with a queue reset, or by changing the features if it did not set
+FEATURES_OK. So for stopping, remember whether the queue was started.
+Otherwise, a started queue could be skipped, which leaks its mappings
+and leaves it active in the backend.
+
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ hw/virtio/vhost.c         | 9 +++++----
+ include/hw/virtio/vhost.h | 2 ++
+ 2 files changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/hw/virtio/vhost.c b/hw/virtio/vhost.c
+index 3bf8a5b589..df6626d13a 100644
+--- a/hw/virtio/vhost.c
++++ b/hw/virtio/vhost.c
+@@ -512,8 +512,7 @@ static int vhost_vrings_map(struct vhost_dev *dev,
+     vq->used_phys = virtio_queue_get_used_addr(vdev, idx);
+     vq->used_user = NULL;
+ 
+-    if (vq->desc_phys == 0 &&
+-        !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1)) {
++    if (!virtio_queue_enabled(vdev, idx)) {
+         /* Queue might not be ready for start */
+         return 0;
+     }
+@@ -1486,6 +1485,8 @@ int vhost_virtqueue_start(struct vhost_dev *dev,
+         }
+     }
+ 
++    vq->started = true;
++
+     trace_vhost_virtqueue_start_out(dev, vdev->name, idx);
+ 
+     return 0;
+@@ -1508,11 +1509,11 @@ static int do_vhost_virtqueue_stop(struct vhost_dev *dev,
+ 
+     trace_vhost_virtqueue_stop_in(dev, vdev->name, idx);
+ 
+-    if (virtio_queue_get_desc_addr(vdev, idx) == 0 &&
+-        !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1)) {
++    if (!vq->started) {
+         /* Don't stop the virtqueue which might have not been started */
+         return 0;
+     }
++    vq->started = false;
+ 
+     if (!force) {
+         r = dev->vhost_ops->vhost_get_vring_base(dev, &state);
+diff --git a/include/hw/virtio/vhost.h b/include/hw/virtio/vhost.h
+index 684bafcaad..8d519b5144 100644
+--- a/include/hw/virtio/vhost.h
++++ b/include/hw/virtio/vhost.h
+@@ -38,6 +38,8 @@ struct vhost_virtqueue {
+     EventNotifier error_notifier;
+     EventNotifier masked_config_notifier;
+     struct vhost_dev *dev;
++    /* set up in the backend, independent of what the guest does since then */
++    bool started;
+ };
+ 
+ typedef unsigned long vhost_log_chunk_t;
