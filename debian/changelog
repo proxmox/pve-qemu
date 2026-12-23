@@ -1,3 +1,16 @@
+pve-qemu-kvm (11.1.3-7) trixie; urgency=medium
+
+  * vhost, virtiofs: fix a regression in 11.1.3-5 where QEMU also started
+    device queues that the guest never set up, using the start of the guest
+    memory for them. This affected VMs with OVMF and virtiofs, for example, and
+    might be the cause of a reported hang at boot with such a setup.
+
+  * vhost: improve the fix for CVE-2026-137688 from 11.1.3-5, which did not
+    cover guests that do not negotiate version 1 of the VirtIO specification.
+    Also refuse virtual queues that are located outside of the guest's RAM.
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 23 Dec 2026 23:56:16 +0100
+
 pve-qemu-kvm (11.1.3-6) trixie; urgency=medium
 
   * cherry-pick fixes for CVE-2026-144214 (e1000e and other PCI devices) and
