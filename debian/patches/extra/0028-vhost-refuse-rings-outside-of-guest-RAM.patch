@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Date: Wed, 23 Dec 2026 23:55:57 +0100
+Subject: [PATCH] vhost: refuse rings outside of guest RAM
+
+If a ring is not in guest RAM, address_space_map() returns a temporary
+bounce buffer from the QEMU heap. Its address was passed on to the
+backend, which has no use for such a copy, and which could write to
+freed heap memory if it still used the ring after it got unmapped.
+
+Fail to map such rings instead, as proposed in the report for
+CVE-2026-137688. Starting the queue then fails like for any other
+invalid ring address, and virtio-net falls back to user space.
+
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ hw/virtio/vhost.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/hw/virtio/vhost.c b/hw/virtio/vhost.c
+index df6626d13a..b33499d917 100644
+--- a/hw/virtio/vhost.c
++++ b/hw/virtio/vhost.c
+@@ -457,6 +457,7 @@ static void *vhost_memory_map(struct vhost_dev *dev, hwaddr addr,
+                               hwaddr len, bool is_write)
+ {
+     hwaddr mapped_len = len;
++    ram_addr_t offset;
+     void *res = address_space_map(dev->vdev->dma_as, addr, &mapped_len,
+                                   is_write, MEMTXATTRS_UNSPECIFIED);
+     if (!res) {
+@@ -466,6 +467,14 @@ static void *vhost_memory_map(struct vhost_dev *dev, hwaddr addr,
+         address_space_unmap(dev->vdev->dma_as, res, mapped_len, 0, 0);
+         return NULL;
+     }
++    if (!memory_region_from_host(res, &offset)) {
++        /*
++         * Not guest RAM, so this is a temporary bounce buffer. The backend
++         * must not get its address, as it could use it after it got freed.
++         */
++        address_space_unmap(dev->vdev->dma_as, res, mapped_len, 0, 0);
++        return NULL;
++    }
+     return res;
+ }
+ 

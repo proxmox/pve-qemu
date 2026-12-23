@@ -92,3 +92,6 @@ extra/0023-hw-pci-pci_bridge-Implement-pci_bridge_engaged_in_io.patch
 extra/0024-hw-pci-Guard-PCI-control-with-pci_bridge_engaged_in_.patch
 extra/0025-hw-usb-hcd-xhci-Link-MemReentrancyGuards.patch
 extra/0026-vhost-only-start-enabled-queues-and-only-stop-starte.patch
+extra/0027-vhost-net-do-not-attach-the-backend-to-a-queue-that-.patch
+extra/0028-vhost-refuse-rings-outside-of-guest-RAM.patch
+extra/0029-vhost-use-the-started-state-for-dirty-logging-and-ri.patch

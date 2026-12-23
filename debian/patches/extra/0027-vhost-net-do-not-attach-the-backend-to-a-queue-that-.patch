@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Date: Wed, 23 Dec 2026 23:55:56 +0100
+Subject: [PATCH] vhost-net: do not attach the backend to a queue that was not
+ started
+
+vhost_virtqueue_start() returns 0 without setting any ring address if
+the queue is not ready, but vhost_net_virtqueue_restart() attached the
+backend regardless. The kernel then resumes with the ring addresses from
+before the queue reset, whose mappings QEMU already released.
+
+After the previous fixes for CVE-2026-137688, this was still possible
+for guests that do not negotiate VIRTIO_F_VERSION_1, by resetting a
+queue and enabling it again with the descriptor table at address 0.
+
+Skip such queues, like vhost_net_start_one() already does.
+
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ hw/net/vhost_net.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/hw/net/vhost_net.c b/hw/net/vhost_net.c
+index b1066649e1..ce24461795 100644
+--- a/hw/net/vhost_net.c
++++ b/hw/net/vhost_net.c
+@@ -664,6 +664,14 @@ int vhost_net_virtqueue_restart(VirtIODevice *vdev, NetClientState *nc,
+         goto err_start;
+     }
+ 
++    if (!virtio_queue_enabled(vdev, net->dev.vq_index + idx)) {
++        /*
++         * The queue was not started, so the kernel might still have the ring
++         * addresses from before the reset, whose mappings are gone.
++         */
++        return 0;
++    }
++
+     if (net->nc->info->type == NET_CLIENT_DRIVER_TAP) {
+         file.index = idx;
+         file.fd = net->backend;

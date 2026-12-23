@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thomas Lamprecht <t.lamprecht@proxmox.com>
+Date: Thu, 24 Dec 2026 00:12:03 +0100
+Subject: [PATCH] vhost: use the started state for dirty logging and ring
+ checks
+
+vhost_dev_set_log() and vhost_verify_ring_mappings() still skip queues
+with a descriptor table at address 0. Such a queue can be running since
+queues of modern guests at that address get started, so its used ring
+was not covered by dirty logging, and a migration could miss writes of
+the backend to it.
+
+The opposite is possible too. A queue that has an address but was not
+started has no mapped rings, so the checks fail for it or the backend
+gets NULL as ring addresses.
+
+Check whether the queue was started instead.
+
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ hw/virtio/vhost.c | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/hw/virtio/vhost.c b/hw/virtio/vhost.c
+index b33499d917..171c7bfea4 100644
+--- a/hw/virtio/vhost.c
++++ b/hw/virtio/vhost.c
+@@ -598,7 +598,7 @@ static int vhost_verify_ring_mappings(struct vhost_dev *dev,
+     for (i = 0; i < dev->nvqs; ++i) {
+         struct vhost_virtqueue *vq = dev->vqs + i;
+ 
+-        if (vq->desc_phys == 0) {
++        if (!vq->started) {
+             continue;
+         }
+ 
+@@ -1185,7 +1185,6 @@ out:
+ static int vhost_dev_set_log(struct vhost_dev *dev, bool enable_log)
+ {
+     int r, i, idx;
+-    hwaddr addr;
+ 
+     r = vhost_dev_set_features(dev, enable_log);
+     if (r < 0) {
+@@ -1193,8 +1192,7 @@ static int vhost_dev_set_log(struct vhost_dev *dev, bool enable_log)
+     }
+     for (i = 0; i < dev->nvqs; ++i) {
+         idx = dev->vhost_ops->vhost_get_vq_index(dev, dev->vq_index + i);
+-        addr = virtio_queue_get_desc_addr(dev->vdev, idx);
+-        if (!addr) {
++        if (!dev->vqs[i].started) {
+             /*
+              * The queue might not be ready for start. If this
+              * is the case there is no reason to continue the process.
+@@ -1222,8 +1220,7 @@ static int vhost_dev_set_log(struct vhost_dev *dev, bool enable_log)
+ err_vq:
+     for (; i >= 0; --i) {
+         idx = dev->vhost_ops->vhost_get_vq_index(dev, dev->vq_index + i);
+-        addr = virtio_queue_get_desc_addr(dev->vdev, idx);
+-        if (!addr) {
++        if (!dev->vqs[i].started) {
+             continue;
+         }
+         vhost_virtqueue_set_addr(dev, dev->vqs + i, idx,
