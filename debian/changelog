@@ -1,3 +1,12 @@
+pve-qemu-kvm (11.1.3-6) trixie; urgency=medium
+
+  * cherry-pick fixes for CVE-2026-144214 (e1000e and other PCI devices) and
+    CVE-2026-132203 (for xhci), closing use-after-free issues that could be
+    used to crash or deadlock the QEMU process, and potentially allow guest to
+    host escapes.
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 23 Dec 2026 11:37:02 +0100
+
 pve-qemu-kvm (11.1.3-5) trixie; urgency=medium
 
   * cherry-pick fix for CVE-2026-137688: a vhost-net use-after-free in QEMU
